@@ -987,6 +987,146 @@ def _bundle_errors(error):
         yield {"pointer": pointer, "keyword": error.validator, "message": message}
 
 
+# Embedded RFC validators adapted from rfc3986-validator 0.1.1 and
+# rfc3339-validator 0.1.4, the optional backends used by python-jsonschema.
+# https://github.com/naimetti/rfc3986-validator
+# https://github.com/naimetti/rfc3339-validator
+# MIT License
+#
+# Copyright (c) 2019, Nicolas Aimetti
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+_BUNDLE_RFC3986_IPV6 = (
+    r"(?:(?:[0-9A-Fa-f]{1,4}:){6}(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9]["
+    r"0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?))|::(?:[0-9A-Fa-f]{1,4}:){5}(?:[0-9A-Fa-f]{1,"
+    r"4}:[0-9A-Fa-f]{1,4}|(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9]["
+    r"0-9]?))|(?:[0-9A-Fa-f]{1,4})?::(?:[0-9A-Fa-f]{1,4}:){4}(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:(?:25[0-5]|2["
+    r"0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?))|(?:(?:[0-9A-Fa-f]{1,"
+    r"4}:)?[0-9A-Fa-f]{1,4})?::(?:[0-9A-Fa-f]{1,4}:){3}(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:(?:25[0-5]|2[0-4]["
+    r"0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?))|(?:(?:[0-9A-Fa-f]{1,4}:){,"
+    r"2}[0-9A-Fa-f]{1,4})?::(?:[0-9A-Fa-f]{1,4}:){2}(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:(?:25[0-5]|2[0-4]["
+    r"0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?))|(?:(?:[0-9A-Fa-f]{1,4}:){,"
+    r"3}[0-9A-Fa-f]{1,4})?::(?:[0-9A-Fa-f]{1,4}:)(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:(?:25[0-5]|2[0-4][0-9]|["
+    r"01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?))|(?:(?:[0-9A-Fa-f]{1,4}:){,4}[0-9A-Fa-f]{1,"
+    r"4})?::(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2["
+    r"0-4][0-9]|[01]?[0-9][0-9]?))|(?:(?:[0-9A-Fa-f]{1,4}:){,5}[0-9A-Fa-f]{1,4})?::[0-9A-Fa-f]{1,4}|(?:(?:["
+    r"0-9A-Fa-f]{1,4}:){,6}[0-9A-Fa-f]{1,4})?::)"
+)
+
+
+_BUNDLE_RFC3986_AUTHORITY = r"""
+    (?:(?:[a-zA-Z0-9_.~\-!$&'()*+,;=:]|%[0-9A-Fa-f]{{2}})*@)? # user info
+    (?:
+          \[(?:{ip_v6}|[vV][0-9A-Fa-f]+\.[a-zA-Z0-9_.~\-!$&'()*+,;=:]+)\] # IP-literal
+        | (?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){{3}}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?) # IPv4
+        | (?:[a-zA-Z0-9_.~\-!$&'()*+,;=]|%[0-9A-Fa-f]{{2}})* # reg-name
+    ) # host
+    (?::[0-9]*)? # port
+""".format(ip_v6=_BUNDLE_RFC3986_IPV6,)
+# Path char regex rule
+_BUNDLE_RFC3986_PCHAR = r"(?:[a-zA-Z0-9_.~\-!$&'()*+,;=:@]|%[0-9A-Fa-f]{2})"
+# Query and Fragment rules are exactly the same
+_BUNDLE_RFC3986_QUERY = r"(?:[a-zA-Z0-9_.~\-!$&'()*+,;=:@/?]|%[0-9A-Fa-f]{2})*"
+# An URI is defined as: scheme ":" hier-part [ "?" query ] [ "#" fragment ]
+_BUNDLE_RFC3986_URI = r"""
+    [a-zA-Z][a-zA-Z0-9+.-]* #scheme
+    :
+    (?:
+          //
+          {authority}
+          (?:/{pchar}*)* # path-abempty
+        | /(?:{pchar}+ (?:/{pchar}*)*)? # path-absolute
+        | {pchar}+ (?:/{pchar}*)*  # path-rootless
+        |  # or nothing
+    ) # hier-part
+    (?:\?{query})? # Query
+    (?:\#{fragment})? # Fragment
+""".format(
+       authority=_BUNDLE_RFC3986_AUTHORITY,
+       query=_BUNDLE_RFC3986_QUERY,
+       fragment=_BUNDLE_RFC3986_QUERY,
+       pchar=_BUNDLE_RFC3986_PCHAR
+)
+
+# A relative-ref is defined as: relative-part [ "?" query ] [ "#" fragment ]
+_BUNDLE_RFC3986_RELATIVE_REF = r"""
+    (?:
+          //
+          {authority}
+          (?:/{pchar}*)* # path-abempty
+        | /(?:{pchar}+ (?:/{pchar}*)*)? # path-absolute
+        | (?:[a-zA-Z0-9_.~\-!$&'()*+,;=@]|%[0-9A-Fa-f]{{2}})+ (?:/{pchar}*)*  # path-noscheme
+        |  # or nothing
+    ) # relative-part
+    (?:\?{query})? # Query
+    (?:\#{fragment})? # Fragment
+""".format(
+       authority=_BUNDLE_RFC3986_AUTHORITY,
+       query=_BUNDLE_RFC3986_QUERY,
+       fragment=_BUNDLE_RFC3986_QUERY,
+       pchar=_BUNDLE_RFC3986_PCHAR
+)
+_BUNDLE_ABSOLUTE_URI = re.compile(_BUNDLE_RFC3986_URI, re.VERBOSE)
+_BUNDLE_URI_REFERENCE = re.compile(
+    f"(?:{_BUNDLE_RFC3986_URI}|{_BUNDLE_RFC3986_RELATIVE_REF})", re.VERBOSE
+)
+_BUNDLE_RFC3339 = re.compile(
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt](?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]"
+    r"(?:\.[0-9]+)?(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
+)
+
+
+def _bundle_datetime_valid(value):
+    from datetime import date
+
+    if not isinstance(value, str):
+        return True
+    match = _BUNDLE_RFC3339.fullmatch(value)
+    if match is None:
+        return False
+    # Check the actual calendar date, including leap years. The pinned OSCAL
+    # schema and jsonschema's RFC 3339 backend both restrict seconds to 00–59.
+    try:
+        date.fromisoformat(match.group(1))
+    except ValueError:
+        return False
+    return True
+
+
+def _bundle_format_checker(base):
+    """Keep the installed Draft 7 checks and add any missing RFC backends locally."""
+    from copy import copy
+
+    checker = copy(base)
+    checker.checkers = dict(base.checkers)
+    fallbacks = {
+        "date-time": _bundle_datetime_valid,
+        "uri": lambda value: not isinstance(value, str) or _BUNDLE_ABSOLUTE_URI.fullmatch(value) is not None,
+        "uri-reference": lambda value: not isinstance(value, str) or _BUNDLE_URI_REFERENCE.fullmatch(value) is not None,
+    }
+    for name, validate in fallbacks.items():
+        if name not in checker.checkers:
+            checker.checks(name)(validate)
+    return checker
+
+
 def check_packaged_schemas(docs):
     """Check each saved document against the embedded NIST OSCAL 1.2.3 JSON Schema."""
     results = {}
@@ -996,7 +1136,7 @@ def check_packaged_schemas(docs):
         from jsonschema.exceptions import ValidationError
         from referencing import Registry
         engine = "jsonschema " + version("jsonschema")
-        checker = Draft7Validator.FORMAT_CHECKER
+        checker = _bundle_format_checker(Draft7Validator.FORMAT_CHECKER)
         missing_formats = {"date-time", "uri", "uri-reference", "email"} - checker.checkers.keys()
         if missing_formats:
             raise RuntimeError("Missing JSON Schema format checkers: " + ", ".join(sorted(missing_formats)))
@@ -1110,6 +1250,11 @@ def run_export():
     blob, receipt = build_archive(documents, inventory)
     if documents:
         print(f'{len(documents)} saved documents exported. See the receipt for coverage and validation.')
+        schema_counts = Counter(file["schema"]["status"] for file in receipt["files"].values())
+        print("Schema validation:", ", ".join(f"{schema_counts[key]} {key}" for key in ("PASS", "FAIL", "NOT_RUN")))
+        link_counts = Counter(link["status"] for link in receipt["document_links"])
+        if link_counts:
+            print("Document imports:", ", ".join(f"{count} {key}" for key, count in sorted(link_counts.items())))
     else:
         print("Zero documents exported. The diagnostics ZIP contains the QA receipt only.")
     printed_errors = set()
