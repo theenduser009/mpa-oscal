@@ -2,8 +2,8 @@
 
 ## Package exporter and validator
 
-1. **Exporter notebook.** Open the notebook file on GitHub and click **Download raw file**. Run its single cell in Snowflake DEV, then click **Download OSCAL JSON packages**. [Open build-oscal-json-packages.ipynb](https://github.com/theenduser009/mpa-oscal/blob/1a6784b2a6679a8965e7057143deca0eecb767cc/packages/build-oscal-json-packages.ipynb)
-2. **Offline validator.** Open the HTML file on GitHub and click **Download raw file**. Extract the export ZIP, open the downloaded HTML in your browser, and click **Choose extracted folder**. Select the folder containing `qa-receipt.json`. [Open validate-oscal-export.html](https://github.com/theenduser009/mpa-oscal/blob/1a6784b2a6679a8965e7057143deca0eecb767cc/packages/validate-oscal-export.html)
+1. **Exporter notebook.** Open the notebook file on GitHub and click **Download raw file**. Run its single cell in Snowflake DEV, then click **Download OSCAL JSON packages**. [Open build-oscal-json-packages.ipynb](packages/build-oscal-json-packages.ipynb)
+2. **Offline validator.** Open the HTML file on GitHub and click **Download raw file**. Extract the export ZIP, open the downloaded HTML in your browser, and click **Choose extracted folder**. Select the folder containing `qa-receipt.json`. [Open validate-oscal-export.html](packages/validate-oscal-export.html)
 
 The assembled Catalog for edition `7220050` **passed the OSCAL 1.2.3 schema check** in the Snowflake DEV preview. Its graph contained 1 source record, 5,521 nodes, and 5,520 edges. The edition timestamp matched `catalog.metadata.last-modified` in UTC.
 
