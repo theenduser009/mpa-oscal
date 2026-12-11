@@ -1,5 +1,10 @@
 # Map the Catalog edition’s last-modified timestamp
 
+## Package exporter and validator
+
+1. **Exporter notebook.** Open the notebook file on GitHub and click **Download raw file**. Run its single cell in Snowflake DEV, then click **Download OSCAL JSON packages**. [Open build-oscal-json-packages.ipynb](https://github.com/theenduser009/mpa-oscal/blob/1a6784b2a6679a8965e7057143deca0eecb767cc/packages/build-oscal-json-packages.ipynb)
+2. **Offline validator.** Open the HTML file on GitHub and click **Download raw file**. Extract the export ZIP, open the downloaded HTML in your browser, and click **Choose extracted folder**. Select the folder containing `qa-receipt.json`. [Open validate-oscal-export.html](https://github.com/theenduser009/mpa-oscal/blob/1a6784b2a6679a8965e7057143deca0eecb767cc/packages/validate-oscal-export.html)
+
 The assembled Catalog for edition `7220050` **passed the OSCAL 1.2.3 schema check** in the Snowflake DEV preview. Its graph contained 1 source record, 5,521 nodes, and 5,520 edges. The edition timestamp matched `catalog.metadata.last-modified` in UTC.
 
 **Ready to save after Step 9?** [Jump to Step 10 and copy the one-edition save cell](#10-save-reviewed-catalog-edition-7220050).
@@ -1347,10 +1352,3 @@ catalog_edition_save = save_reviewed_catalog_edition()
 ```
 
 A successful database readback prints `COMMITTED_AND_VERIFIED  edition 7220050  nodes=5521  edges=5520`. After the attempt, restore `run.mode` to `PREVIEW`, save the config, and run only the original Cell 1. If the session disconnects or the commit outcome is unclear, check the stored edition and receipt before retrying.
-
-<details>
-<summary>Package export and validation tools for later</summary>
-
-[Download the package export notebook](https://raw.githubusercontent.com/theenduser009/mpa-oscal/1a6784b2a6679a8965e7057143deca0eecb767cc/packages/build-oscal-json-packages.ipynb) · [Download the offline package validator](https://github.com/theenduser009/mpa-oscal/raw/1a6784b2a6679a8965e7057143deca0eecb767cc/packages/validate-oscal-export.html)
-
-</details>
