@@ -235,7 +235,7 @@ async function validateFile(path, meta, file) {
       const errors = validate.errors || [];
       row.schema_result = 'FAIL';
       row.finding_count = errors.length;
-      row.findings = errors.slice(0,5).map(finding);
+      row.findings = errors.map(finding);
     } else {
       row.schema_result = 'PASS';
     }
@@ -252,8 +252,8 @@ function showFiles() {
     checks.append(state);
     if (row.findings.length) {
       const d = element('details'), list = element('ul');
-      d.append(element('summary',row.finding_count+' finding'+(row.finding_count===1?'':'s')+(row.finding_count>5?' · first 5 shown':'')));
-      for (const issue of row.findings) {
+      d.append(element('summary',row.finding_count+' finding'+(row.finding_count===1?'':'s')+(row.finding_count>5?' · first 5 shown here, all included in download':'')));
+      for (const issue of row.findings.slice(0,5)) {
         const li = element('li'); li.append(element('code',issue.pointer),document.createTextNode(' '+issue.message)); list.append(li);
       }
       d.append(list); checks.append(d);
