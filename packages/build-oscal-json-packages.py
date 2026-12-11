@@ -1,6 +1,6 @@
 # Copy this file into one Snowflake DEV Python notebook cell and run it.
 # Read-only export for the seven OSCAL models. Downloads saved data plus a QA receipt.
-# A separate Catalog edition and Control Standard are looked up by their own source IDs.
+# Includes the selected Catalog edition, the standalone Control Standard and standards referenced by the saved SSPs.
 
 
 from collections import defaultdict
@@ -314,27 +314,17 @@ def _requirement_standard_ids(props):
     return ids, unreadable
 
 
-def _package_component_associations(package_ids, documents, inventory):
-    """Find related standards among Component Definitions included in this batch."""
-    standards = {str(row["source_record_id"]): row["path"] for row in inventory
-                 if row["model"] == "component-definition" and row["scope"] == "control-standard"
-                 and row["status"] == "EXPORTED" and row.get("path") in documents}
-    results = []
+def _package_standard_evidence(package_ids, documents):
+    """Keep each standard ID tied to the requirement that supplied it."""
+    evidence = {}
     for rid in package_ids:
-        row = dict(model="component-definition", scope="package", source_record_id=str(rid))
-        results.append(row)
-        ssp_path = f"packages/{rid}/system-security-plan.json"
-        if ssp_path not in documents:
-            row.update(status="SSP_UNAVAILABLE", detail="The package SSP was unavailable for checking standard references.")
+        document = documents.get(f"packages/{rid}/system-security-plan.json")
+        if document is None:
+            evidence[rid] = None
             continue
-        if not standards:
-            row.update(status="COMPONENT_DEFINITION_UNAVAILABLE", detail="This batch has no exported Control Standard Component Definition to check.")
-            continue
-        ssp = documents[ssp_path]["system-security-plan"]
-        implementation = ssp.get("control-implementation", {})
+        implementation = document["system-security-plan"].get("control-implementation", {})
         requirements = implementation.get("implemented-requirements", []) if isinstance(implementation, dict) else None
-        matches = []
-        referenced_ids = set()
+        by_standard = defaultdict(list)
         unreadable = 0
         if not isinstance(requirements, list):
             unreadable = 1
@@ -345,71 +335,123 @@ def _package_component_associations(package_ids, documents, inventory):
                 continue
             ids, errors = _requirement_standard_ids(requirement.get("props", []))
             unreadable += errors
-            referenced_ids.update(ids)
-            for standard_id in sorted(ids.intersection(standards)):
-                matches.append(dict(requirement_uuid=requirement.get("uuid"), control_id=requirement.get("control-id"),
-                                    requirement_path=f"/system-security-plan/control-implementation/implemented-requirements/{index}",
-                                    standard_source_id=standard_id, component_definition_path=standards[standard_id]))
-        row["ssp_path"] = ssp_path
-        row["checked_standard_ids"] = sorted(standards)
-        row["referenced_standard_ids"] = sorted(referenced_ids)
+            for standard_id in ids:
+                by_standard[standard_id].append({
+                    "requirement_uuid": requirement.get("uuid"),
+                    "control_id": requirement.get("control-id"),
+                    "requirement_path": f"/system-security-plan/control-implementation/implemented-requirements/{index}",
+                })
+        evidence[rid] = (by_standard, unreadable)
+    return evidence
+
+
+def _package_component_associations(package_evidence, documents, inventory):
+    """Report each package's verified matches and the outcome of every unresolved lookup."""
+    source_status = {str(row["source_record_id"]): row["status"] for row in inventory
+                     if row["model"] == "component-definition" and row["scope"] == "control-standard"}
+    standards = {str(row["source_record_id"]): row["path"] for row in inventory
+                 if row["model"] == "component-definition" and row["scope"] == "control-standard"
+                 and row["status"] == "EXPORTED" and row.get("path") in documents}
+    results = []
+    for rid, evidence in package_evidence.items():
+        row = dict(model="component-definition", scope="package", source_record_id=str(rid))
+        results.append(row)
+        if evidence is None:
+            row.update(status="SSP_UNAVAILABLE", detail="The package SSP was unavailable for checking standard references.")
+            continue
+        by_standard, unreadable = evidence
+        referenced_ids = sorted(by_standard)
+        matches, unresolved = [], []
+        for standard_id in referenced_ids:
+            if standard_id in standards:
+                matches.extend(dict(requirement, standard_source_id=standard_id, component_definition_path=standards[standard_id])
+                               for requirement in by_standard[standard_id])
+            else:
+                unresolved.append({"standard_source_id": standard_id, "status": source_status.get(standard_id, "NOT_QUERIED")})
+        row["ssp_path"] = f"packages/{rid}/system-security-plan.json"
+        row["checked_standard_ids"] = sorted(by_standard.keys() & source_status.keys())
+        row["referenced_standard_ids"] = referenced_ids
+        row["unresolved_standard_references"] = unresolved
         if unreadable:
             row["unreadable_reference_count"] = unreadable
         if matches:
             row.update(status="RELATED_STANDARD_MATCH", matches=matches,
                        detail="An SSP requirement references the source Control Standard of an exported Component Definition. This records standard applicability.")
+        elif any(item["status"] in {"READ_ERROR", "GRAPH_ERROR"} for item in unresolved):
+            row.update(status="DEFINITION_LOOKUP_INCOMPLETE", detail="A read or assembly error prevented checking at least one referenced definition.")
+        elif unresolved and all(item["status"] == "NO_SAVED_ROOT" for item in unresolved):
+            row.update(status="NO_SAVED_DEFINITION_FOR_REFERENCES", detail="The SSP references these standards. DEV returned no saved Component Definition rows for their source IDs.")
+        elif referenced_ids and not standards and not source_status:
+            row.update(status="COMPONENT_DEFINITION_UNAVAILABLE", detail="No Component Definition lookup was available for these references.")
         elif unreadable:
             row.update(status="UNREADABLE_STANDARD_REFERENCE", detail="Some saved requirement references could not be read as Control Standard IDs. No readable ID matched an exported definition.")
         elif referenced_ids:
-            row.update(status="NO_EXPORTED_STANDARD_MATCH", detail="The saved SSP references other Control Standards. None matches the definitions exported in this batch.")
+            row.update(status="NO_EXPORTED_STANDARD_MATCH", detail="No exported Component Definition matched a readable reference. See the lookup status for each standard.")
         else:
             row.update(status="NO_SAVED_STANDARD_REFERENCE", detail="The exported SSP has no saved Control Standard reference on its implemented requirements.")
     return results
 
 
+def _read_document_batch(session, model, requested, documents, inventory):
+    _, source, scope = _MODEL_SOURCES[model]
+    by_id = defaultdict(list)
+    read_error = None
+    try:
+        query = session.sql(_document_query(model, len(requested)), params=list(requested))
+        for row in query.to_local_iterator():
+            by_id[str(row["SCOPE_ID"])].append(row)
+    except Exception as exc:
+        read_error = {"error_type": type(exc).__name__, "detail": str(exc) or type(exc).__name__}
+        query_id = getattr(exc, "sfqid", None) or getattr(exc, "query_id", None)
+        if query_id:
+            read_error["query_id"] = str(query_id)
+    for rid in requested:
+        entry = dict(model=model, scope=scope, source_table=source, source_record_id=rid)
+        if read_error is not None:
+            entry.update(status="READ_ERROR", **read_error)
+        elif not by_id[rid]:
+            entry.update(status="NO_SAVED_ROOT", detail="No source-scoped DIM row was returned.")
+        else:
+            try:
+                doc, order_paths = _assemble_graph(by_id[rid], model, rid)
+                if scope == "package":
+                    path = f"packages/{rid}/{model}.json"
+                elif scope == "edition":
+                    path = f"editions/{rid}/{model}.json"
+                else:
+                    path = f"sources/control-standards/{rid}/{model}.json"
+                documents[path] = doc
+                entry.update(status="EXPORTED", path=path)
+                if order_paths:
+                    entry["sibling_order"] = "Inline array order retained. Separate sibling rows use key order; original order is unavailable."
+                    entry["order_affected_paths"] = order_paths
+            except (ValueError, TypeError, RecursionError) as exc:
+                entry.update(status="GRAPH_ERROR", detail=str(exc))
+        inventory.append(entry)
+
+
 def read_documents(session, package_ids):
-    """Export root-scoped saved graphs, plus separately identified source records."""
+    """Read the selected roots, then resolve standards referenced by the package SSPs."""
     ids = list(dict.fromkeys(str(i) for i in package_ids))
     if not ids or any(not re.fullmatch(r"[1-9][0-9]*", i) for i in ids):
         raise ValueError("Supply positive Archer package Content IDs.")
     documents, inventory = {}, []
-    for model, (_table_model, source, scope) in _MODEL_SOURCES.items():
+    for model, (_table_model, _source, scope) in _MODEL_SOURCES.items():
         requested = ids if scope == "package" else [_SINGLE_SOURCE[scope]]
-        by_id = defaultdict(list)
-        read_error = None
-        try:
-            query = session.sql(_document_query(model, len(requested)), params=list(requested))
-            for row in query.to_local_iterator():
-                by_id[str(row["SCOPE_ID"])].append(row)
-        except Exception as exc:
-            read_error = {"error_type": type(exc).__name__, "detail": str(exc) or type(exc).__name__}
-            query_id = getattr(exc, "sfqid", None) or getattr(exc, "query_id", None)
-            if query_id:
-                read_error["query_id"] = str(query_id)
-        for rid in requested:
-            entry = dict(model=model, scope=scope, source_table=source, source_record_id=rid)
-            if read_error is not None:
-                entry.update(status="READ_ERROR", **read_error)
-            elif not by_id[rid]:
-                entry.update(status="NO_SAVED_ROOT", detail="No source-scoped DIM row was returned.")
-            else:
-                try:
-                    doc, order_paths = _assemble_graph(by_id[rid], model, rid)
-                    if scope == "package":
-                        path = f"packages/{rid}/{model}.json"
-                    elif scope == "edition":
-                        path = f"editions/{rid}/{model}.json"
-                    else:
-                        path = f"sources/control-standards/{rid}/{model}.json"
-                    documents[path] = doc
-                    entry.update(status="EXPORTED", path=path)
-                    if order_paths:
-                        entry["sibling_order"] = "Inline array order retained. Separate sibling rows use key order; original order is unavailable."
-                        entry["order_affected_paths"] = order_paths
-                except (ValueError, TypeError, RecursionError) as exc:
-                    entry.update(status="GRAPH_ERROR", detail=str(exc))
-            inventory.append(entry)
-    inventory.extend(_package_component_associations(ids, documents, inventory))
+        _read_document_batch(session, model, requested, documents, inventory)
+
+    evidence = _package_standard_evidence(ids, documents)
+    referenced = set()
+    for package in evidence.values():
+        if package is not None:
+            by_standard, _unreadable = package
+            referenced.update(by_standard)
+    additional = sorted(referenced - {_SINGLE_SOURCE["control-standard"]})
+    # Limit the number of bound IDs and graphs held in memory per Snowflake query.
+    batch_size = 50
+    for start in range(0, len(additional), batch_size):
+        _read_document_batch(session, "component-definition", additional[start:start + batch_size], documents, inventory)
+    inventory.extend(_package_component_associations(evidence, documents, inventory))
     return documents, inventory
 
 import posixpath
@@ -1035,9 +1077,9 @@ def build_archive(documents, inventory):
             "document_links": review_links(documents),
             "historical_baseline_roster_comparison": "Pending an authoritative versioned control roster.",
             "storage_notes": [
-                "Each model is read in its own SELECT. The queries can observe different commit times.",
+                "The exporter reads saved roots in batches. The queries can observe different commit times.",
                 "Each package folder contains documents rooted at its Archer authorization package. Records from other Archer sources may require a separate relationship to find.",
-                "The edition and Control Standard folders contain independently sourced documents. Package applicability needs a recorded link.",
+                "Each Control Standard has one source folder shared by packages. The inventory traces each package association to its saved SSP requirement.",
                 "A document UUID is taken from its saved root. Links are checked relative to their location in this ZIP. A missing local target may be stored elsewhere.",
             ],
         }
@@ -1072,7 +1114,14 @@ def run_export():
         print("Zero documents exported. The diagnostics ZIP contains the QA receipt only.")
     printed_errors = set()
     for row in inventory:
-        print(row["scope"], row["source_record_id"], row["model"], row["status"])
+        summary = [row["scope"], row["source_record_id"], row["model"], row["status"]]
+        if "referenced_standard_ids" in row:
+            total = len(row["referenced_standard_ids"])
+            found = total - len(row["unresolved_standard_references"])
+            summary.append(f"({found}/{total} referenced standards exported)")
+            if row.get("unreadable_reference_count"):
+                summary.append(f"({row['unreadable_reference_count']} unreadable references)")
+        print(*summary)
         if row["status"] in {"READ_ERROR", "GRAPH_ERROR"}:
             signature = (row["model"], row.get("query_id"), row["detail"])
             if signature not in printed_errors:
