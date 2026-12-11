@@ -1,6 +1,8 @@
 # Map the Catalog edition’s last-modified timestamp
 
-Edition `7220050` passed the DEV graph check with **1 source record, 5,521 nodes, and 5,520 edges**. Continue with [Step 7](#7-validate-the-preview-catalog-json) to validate the assembled Catalog JSON.
+The assembled Catalog for edition `7220050` **passed the OSCAL 1.2.3 schema check** in the Snowflake DEV preview. Its graph contained 1 source record, 5,521 nodes, and 5,520 edges. The edition timestamp matched `catalog.metadata.last-modified` in UTC.
+
+**Next package check.** After the updated Catalog is saved in DEV, open a fresh export in the package validator. For `editions/7220050/catalog.json`, look for schema `PASS` and SHA-256 `MATCH`. The saved-package check is pending.
 
 ### 1. Copy one row into `mapping.csv`
 
