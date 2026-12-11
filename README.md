@@ -103,6 +103,16 @@ check_catalog_edition_last_modified("7220050")
 
 Look for **`PASS  Catalog last-modified matches the edition timestamp.`** after the two timestamp values. This confirms the in-memory mapping for one edition. The full Catalog preview and validation of a newly saved export are still pending.
 
+### 5. Check the full Catalog preview scope
+
+The DEV checks for edition `7220050` passed for both `oscal-version` and `last-modified`. The final `Z` on the timestamp means UTC. The full Catalog preview and validation of a newly saved export are still pending.
+
+In the same notebook session, run this line in a separate Python cell to see how many editions Cell 2 selected for the full Catalog route. It reads a count already in memory.
+
+```python
+print("Catalog editions selected:", SOURCE_INPUTS["source-two-source"]["selection"]["SELECTED_ROWS"])
+```
+
 <details>
 <summary>Package export and validation tools for later</summary>
 
