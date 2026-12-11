@@ -1,32 +1,17 @@
--- Check one saved OSCAL SSP inheritance link in Snowflake.
--- Run your worksheet's SET block once, then run this entire SELECT in the same session.
--- For a new setup, copy this template into a worksheet and fill in the local values.
--- The four tables must use the Archer RAW and saved OSCAL DIM/FACT columns in this query.
---
--- SET (oscal_consumer_name, oscal_provider_name, oscal_control, oscal_level, oscal_module, oscal_packages, oscal_allocations, oscal_elements, oscal_edges) = (
---     '<consumer package name>',
---     '<provider package name>',
---     '<control number>',
---     '<package level ID>',
---     '<package module ID>',
---     '<database>.<schema>.ARCHER_CONTENT_AUTHORIZATION_PACKAGE_RAW',
---     '<database>.<schema>.ARCHER_CONTENT_ALLOCATED_CONTROLS_CONTROL_RAW',
---     '<database>.<schema>.DIM_OSCAL_SSP_ELEMENT',
---     '<database>.<schema>.FACT_OSCAL_SSP_DEPENDENCY'
--- );
---
--- RESULT gives the first gap or confirms that the scoped UUID reference resolves.
--- NEXT_ACTION describes the follow-up. This check covers the saved reference only.
+-- Run this single read-only SELECT in Snowflake DEV. It returns one row.
+-- A UUID edge connects the scoped consumer inherited entry to a provider export.
+-- This check does not validate entire SSPs, components, leveraged authorizations,
+-- or the identity of the Archer source field. Keep those checks separate.
 WITH RECURSIVE
 expected(side, package_name) AS (
-    SELECT 'consumer', $oscal_consumer_name::VARCHAR
-    UNION ALL
-    SELECT 'provider', $oscal_provider_name::VARCHAR
+    SELECT * FROM VALUES
+        ('consumer', 'RAY-CUI-ORION-TENS 179 Subnet-TUC'),
+        ('provider', 'CORP_CUI_Enterprise Auditing and Accountability (AU)_CCP')
 ),
 raw_packages AS (
     SELECT CONTENT_ID::VARCHAR AS package_id,
            TRY_PARSE_JSON(CURATED_JSON::VARCHAR):AUTHORIZATION_PACKAGE_NAME::VARCHAR AS name
-    FROM IDENTIFIER($oscal_packages)
+    FROM RTX_RAW_DEV.ES_ESC_GRC.ARCHER_CONTENT_AUTHORIZATION_PACKAGE_RAW
 ),
 packages AS (
     SELECT DISTINCT e.side, p.package_id
@@ -36,7 +21,7 @@ packages AS (
 ),
 raw_controls AS (
     SELECT CONTENT_ID::VARCHAR AS allocation_id, TRY_PARSE_JSON(CURATED_JSON::VARCHAR) AS doc
-    FROM IDENTIFIER($oscal_allocations)
+    FROM RTX_RAW_DEV.ES_ESC_GRC.ARCHER_CONTENT_ALLOCATED_CONTROLS_CONTROL_RAW
 ),
 allocation_versions AS (
     SELECT a.allocation_id, TRIM(a.doc:CONTROL_NUMBER::VARCHAR) AS control_number,
@@ -46,11 +31,11 @@ allocation_versions AS (
 allocations AS (
     SELECT DISTINCT p.side, p.package_id, a.allocation_id
     FROM allocation_versions a, LATERAL FLATTEN(INPUT => TO_ARRAY(a.owners)) f, packages p
-    WHERE a.control_number = $oscal_control
+    WHERE a.control_number = '03.03.01'
       AND COALESCE(GET(AS_OBJECT(f.value), 'ContentId')::VARCHAR,
                    AS_VARCHAR(f.value), AS_INTEGER(f.value)::VARCHAR) = p.package_id
-      AND (GET(AS_OBJECT(f.value), 'LevelId') IS NULL OR f.value:LevelId::VARCHAR = $oscal_level)
-      AND (GET(AS_OBJECT(f.value), 'ModuleId') IS NULL OR f.value:ModuleId::VARCHAR = $oscal_module)
+      AND (GET(AS_OBJECT(f.value), 'LevelId') IS NULL OR f.value:LevelId::VARCHAR = '353')
+      AND (GET(AS_OBJECT(f.value), 'ModuleId') IS NULL OR f.value:ModuleId::VARCHAR = '547')
 ),
 allocation_identity AS (
     SELECT a.allocation_id, COUNT(DISTINCT TO_JSON(ARRAY_CONSTRUCT(a.control_number, a.owners))) AS versions,
@@ -74,7 +59,7 @@ members(parent_kind, child_kind, child_path) AS (
 nodes AS (
     SELECT p.side, p.package_id, d.PK_OSCAL_SSP_ELEMENT_HASH AS k,
            d.ELEMENT_TYPE AS kind, d.OSCAL_UUID::VARCHAR AS node_uuid, d.METADATA_JSON AS doc
-    FROM packages p JOIN IDENTIFIER($oscal_elements) d
+    FROM packages p JOIN RTX_ENTERPRISESERVICES_DEV.ES_ESC_GRC_CURATED.DIM_OSCAL_SSP_ELEMENT d
       ON d.SOURCE_RECORD_ID::VARCHAR = p.package_id
     WHERE d.SOURCE_SYSTEM_NAME = 'ARCHER'
       AND d.SOURCE_TABLE_NAME = 'ARCHER_CONTENT_AUTHORIZATION_PACKAGE_RAW'
@@ -83,7 +68,7 @@ edges AS (
     SELECT parent.side, parent.package_id, parent.k AS parent_key, child.k AS child_key,
            child.kind, child.node_uuid, child.doc, m.child_path
     FROM nodes parent
-    JOIN IDENTIFIER($oscal_edges) f
+    JOIN RTX_ENTERPRISESERVICES_DEV.ES_ESC_GRC_CURATED.FACT_OSCAL_SSP_DEPENDENCY f
       ON f.DEPENDENCY_TYPE IN ('CONTAINS', 'parent_of') AND f.FK_SOURCE_ELEMENT_HASH = parent.k
      AND LOWER(f.SOURCE_OSCAL_UUID) = LOWER(parent.node_uuid)
     JOIN nodes child
