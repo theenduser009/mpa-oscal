@@ -23,11 +23,108 @@ _MODEL_SOURCES = {
     "plan-of-action-and-milestones": ("POAM", _PACKAGE_SOURCE, "package"),
 }
 _SINGLE_SOURCE = {"edition": "7220050", "control-standard": "7250382"}
-_JSON_MEMBER = re.compile(r"^[a-z][a-z0-9-]*(?:\[\])?$")
+# Snapshot of the seven selected routes in profile/structural_registry.json.
+# The saved FACT edge identifies the parent. The registry supplies the JSON member and its cardinality.
+_CHILD_MEMBERS = {
+    "catalog": {
+        "metadata": "metadata",
+        "groups": "groups[]",
+        "controls": "controls[]",
+        "back-matter": "back-matter",
+    },
+    "catalog.metadata": {
+        "props": "props[]",
+    },
+    "catalog.groups[]": {
+        "groups": "groups[]",
+        "controls": "controls[]",
+    },
+    "catalog.groups[].groups[]": {
+        "groups": "groups[]",
+        "controls": "controls[]",
+    },
+    "catalog.groups[].groups[].groups[]": {
+        "controls": "controls[]",
+    },
+    "catalog.back-matter": {
+        "resources": "resources[]",
+    },
+    "profile": {
+        "metadata": "metadata",
+    },
+    "profile.metadata": {
+        "props": "props[]",
+    },
+    "system-security-plan": {
+        "metadata": "metadata",
+        "system-characteristics": "system-characteristics",
+        "system-implementation": "system-implementation",
+        "control-implementation": "control-implementation",
+    },
+    "system-security-plan.metadata": {
+        "document-ids": "document-ids[]",
+        "parties": "parties[]",
+        "responsible-parties": "responsible-parties[]",
+        "roles": "roles[]",
+        "props": "props[]",
+    },
+    "system-security-plan.system-characteristics": {
+        "authorization-boundary": "authorization-boundary",
+        "props": "props[]",
+        "security-impact-level": "security-impact-level",
+        "status": "status",
+        "system-ids": "system-ids[]",
+    },
+    "system-security-plan.system-implementation": {
+        "components": "components[]",
+    },
+    "system-security-plan.control-implementation": {
+        "implemented-requirements": "implemented-requirements[]",
+    },
+    "system-security-plan.control-implementation.implemented-requirements[]": {
+        "props": "props[]",
+    },
+    "system-security-plan.system-implementation.components[]": {
+        "props": "props[]",
+    },
+    "component-definition": {
+        "metadata": "metadata",
+        "components": "components[]",
+    },
+    "assessment-plan": {
+        "tasks": "tasks[]",
+        "activities": "local-definitions.activities[]",
+    },
+    "assessment-plan.tasks[]": {
+        "props": "props[]",
+    },
+    "assessment-plan.local-definitions.activities[]": {
+        "props": "props[]",
+        "steps": "steps[]",
+    },
+    "assessment-plan.local-definitions.activities[].steps[]": {
+        "props": "props[]",
+    },
+    "assessment-results": {
+        "results": "results[]",
+    },
+    "assessment-results.results[]": {
+        "observations": "observations[]",
+        "props": "props[]",
+        "findings": "findings[]",
+    },
+    "assessment-results.results[].findings[]": {
+        "props": "props[]",
+    },
+    "plan-of-action-and-milestones": {
+        "poam-items": "poam-items[]",
+    },
+}
 
 
 def _document_query(root, count):
-    # Table names are from fixed project routes. Every record ID is a bound value.
+    # Cell 6 stores the root record's source identity on every DIM row in its document.
+    # Scope by that identity and return edges touching either endpoint so broken ownership is visible.
     table_model, source, _scope = _MODEL_SOURCES[root]
     dim = f"{_CURATED_SCHEMA}.DIM_OSCAL_{table_model}_ELEMENT"
     fact = f"{_CURATED_SCHEMA}.FACT_OSCAL_{table_model}_DEPENDENCY"
@@ -35,44 +132,34 @@ def _document_query(root, count):
                f"PK_DIM_OSCAL_{table_model}_ELEMENT_HASH")
     edge_pk = ("PK_FACT_OSCAL_DEPENDENCY_HASH" if table_model == "SSP" else
                f"PK_FACT_OSCAL_{table_model}_DEPENDENCY_HASH")
-    binds = ", ".join("(?)" for _ in range(count))
-    return f"""WITH RECURSIVE requested AS (
-        SELECT DISTINCT record_id::VARCHAR AS scope_id FROM (VALUES {binds}) AS ids(record_id)
-    ), scoped AS (
-        SELECT q.scope_id, d.{node_pk} AS node_key, d.ELEMENT_TYPE, d.ELEMENT_PATH
+    requested = " UNION ALL ".join("SELECT CAST(? AS VARCHAR) AS scope_id" for _ in range(count))
+    return f"""WITH requested AS ({requested}),
+    doc_nodes AS (
+        SELECT q.scope_id, d.{node_pk} AS node_key, d.ELEMENT_TYPE, d.OSCAL_UUID,
+               d.METADATA_JSON, d.SOURCE_SYSTEM_NAME, d.SOURCE_TABLE_NAME, d.SOURCE_RECORD_ID
         FROM requested q JOIN {dim} d ON d.SOURCE_RECORD_ID = q.scope_id
         WHERE d.SOURCE_SYSTEM_NAME = 'ARCHER' AND d.SOURCE_TABLE_NAME = '{source}'
+    ), node_keys AS (
+        SELECT DISTINCT scope_id, node_key FROM doc_nodes
     ), edges AS (
         SELECT {edge_pk} AS edge_key, FK_SOURCE_ELEMENT_HASH AS parent_key,
                FK_TARGET_ELEMENT_HASH AS child_key, SOURCE_OSCAL_UUID AS parent_uuid,
                TARGET_OSCAL_UUID AS child_uuid
         FROM {fact} WHERE DEPENDENCY_TYPE IN ('CONTAINS','parent_of')
-    ), reachable(scope_id,node_key,trail) AS (
-        SELECT scope_id, node_key, ARRAY_CONSTRUCT(HEX_ENCODE(node_key))
-        FROM scoped WHERE ELEMENT_TYPE = '{root}' AND ELEMENT_PATH = '{root}'
-        UNION ALL
-        SELECT r.scope_id, e.child_key, ARRAY_APPEND(r.trail, TO_VARIANT(HEX_ENCODE(e.child_key)))
-        FROM reachable r JOIN edges e ON r.node_key = e.parent_key
-        WHERE NOT ARRAY_CONTAINS(TO_VARIANT(HEX_ENCODE(e.child_key)), r.trail)
-    ), member_keys AS (
-        SELECT scope_id,node_key FROM reachable
-        UNION
-        SELECT scope_id,node_key FROM scoped
     ), incident AS (
-        SELECT scope_id,edge_key FROM member_keys JOIN edges ON node_key = parent_key
+        SELECT k.scope_id, e.edge_key FROM node_keys k JOIN edges e ON k.node_key = e.parent_key
         UNION
-        SELECT scope_id,edge_key FROM member_keys JOIN edges ON node_key = child_key
+        SELECT k.scope_id, e.edge_key FROM node_keys k JOIN edges e ON k.node_key = e.child_key
     )
-    SELECT m.scope_id AS scope_id, 'NODE' AS row_kind, HEX_ENCODE(d.{node_pk}) AS row_key,
-           d.ELEMENT_TYPE AS element_type, d.ELEMENT_PATH AS element_path,
-           TO_JSON(d.METADATA_JSON) AS payload_json, d.OSCAL_UUID AS node_uuid,
-           d.SOURCE_SYSTEM_NAME AS source_system, d.SOURCE_TABLE_NAME AS source_table,
-           d.SOURCE_RECORD_ID AS source_record_id, NULL::VARCHAR AS parent_key,
-           NULL::VARCHAR AS child_key, NULL::VARCHAR AS parent_uuid, NULL::VARCHAR AS child_uuid
-    FROM member_keys m JOIN {dim} d ON d.{node_pk} = m.node_key
+    SELECT n.scope_id, 'NODE' AS row_kind, HEX_ENCODE(n.node_key) AS row_key,
+           n.element_type, TO_JSON(n.metadata_json) AS payload_json, n.oscal_uuid AS node_uuid,
+           n.source_system_name AS source_system, n.source_table_name AS source_table,
+           n.source_record_id, NULL::VARCHAR AS parent_key, NULL::VARCHAR AS child_key,
+           NULL::VARCHAR AS parent_uuid, NULL::VARCHAR AS child_uuid
+    FROM doc_nodes n
     UNION ALL
-    SELECT i.scope_id,'EDGE',HEX_ENCODE(e.edge_key),NULL,NULL,NULL,NULL,NULL,NULL,NULL,
-           HEX_ENCODE(e.parent_key),HEX_ENCODE(e.child_key),e.parent_uuid,e.child_uuid
+    SELECT i.scope_id, 'EDGE', HEX_ENCODE(e.edge_key), NULL, NULL, NULL, NULL, NULL, NULL,
+           HEX_ENCODE(e.parent_key), HEX_ENCODE(e.child_key), e.parent_uuid, e.child_uuid
     FROM incident i JOIN edges e ON e.edge_key = i.edge_key"""
 
 
@@ -125,8 +212,9 @@ def _assemble_graph(rows, model, scope_id):
             continue
         if row["ROW_KIND"] != "NODE" or not key or key in nodes:
             raise ValueError("Missing or duplicate saved node key or unknown row type.")
-        if row["SOURCE_SYSTEM"] != "ARCHER":
-            raise ValueError("Containment crosses source systems.")
+        if (row["SOURCE_SYSTEM"] != "ARCHER" or row["SOURCE_TABLE"] != _MODEL_SOURCES[model][1]
+                or str(row["SOURCE_RECORD_ID"]) != scope_id):
+            raise ValueError("Containment crosses document owners.")
         payload = json.loads(row["PAYLOAD_JSON"], parse_float=Decimal,
                              parse_constant=_number_error, object_pairs_hook=_unique_members)
         if not isinstance(payload, dict):
@@ -134,11 +222,8 @@ def _assemble_graph(rows, model, scope_id):
         uid = _saved_uuid(row["NODE_UUID"])
         if "uuid" in payload and _saved_uuid(payload["uuid"]) != uid:
             raise ValueError("Payload UUID differs from the saved node UUID.")
-        path = row["ELEMENT_PATH"]
-        nodes[key] = (path, row["ELEMENT_TYPE"], uid, payload)
-        if row["ELEMENT_TYPE"] == model and path == model:
-            if row["SOURCE_TABLE"] != _MODEL_SOURCES[model][1] or str(row["SOURCE_RECORD_ID"]) != scope_id:
-                raise ValueError("Containment crosses document roots.")
+        nodes[key] = (row["ELEMENT_TYPE"], uid, payload)
+        if row["ELEMENT_TYPE"] == model:
             roots.append(key)
     if len(roots) != 1:
         raise ValueError(f"Expected one saved root, found {len(roots)}.")
@@ -148,8 +233,8 @@ def _assemble_graph(rows, model, scope_id):
         parent, child = row["PARENT_KEY"], row["CHILD_KEY"]
         if parent not in nodes or child not in nodes:
             raise ValueError("A saved containment edge has a missing or external endpoint.")
-        if (_saved_uuid(row["PARENT_UUID"]) != nodes[parent][2] or
-                _saved_uuid(row["CHILD_UUID"]) != nodes[child][2]):
+        if (_saved_uuid(row["PARENT_UUID"]) != nodes[parent][1] or
+                _saved_uuid(row["CHILD_UUID"]) != nodes[child][1]):
             raise ValueError("Edge endpoint UUID differs from its node.")
         if child in parents or child == root or child == parent:
             raise ValueError("Duplicate parent or cyclic containment.")
@@ -157,25 +242,23 @@ def _assemble_graph(rows, model, scope_id):
         children[parent].append(child)
     visited, order_paths = set(), set()
 
-    def render(key):
+    def render(key, path):
         if key in visited:
             raise ValueError("Cyclic containment.")
         visited.add(key)
-        path, _, uid, payload = nodes[key]
+        _, uid, payload = nodes[key]
         if key == root:
             payload.setdefault("uuid", uid)
         groups = defaultdict(list)
         for child in children[key]:
-            child_path, child_type, _, _ = nodes[child]
-            if not isinstance(child_path, str) or not child_path.startswith(path + "."):
-                raise ValueError(f"Saved child path is inconsistent with {path}.")
-            parts = child_path[len(path) + 1:].split(".")
-            if (not all(_JSON_MEMBER.fullmatch(p) for p in parts) or
-                    any(p.endswith("[]") for p in parts[:-1]) or
-                    parts[-1].removesuffix("[]") != child_type):
-                raise ValueError(f"Cannot determine the owning JSON member of {child_path}.")
-            groups[tuple(parts)].append(child)
-        for parts, keys in sorted(groups.items()):
+            child_type = nodes[child][0]
+            member = _CHILD_MEMBERS.get(path, {}).get(child_type)
+            if member is None:
+                raise ValueError(f"The structural registry has no child {child_type!r} under {path}.")
+            groups[member].append(child)
+        for member, keys in sorted(groups.items()):
+            parts = member.split(".")
+            child_path = path + "." + member
             target = payload
             for part in parts[:-1]:
                 target = target.setdefault(part, {})
@@ -187,15 +270,15 @@ def _assemble_graph(rows, model, scope_id):
                     raise ValueError(f"Conflicting inline and separate collection at {path}.{name}.")
                 inline = target.get(name, [])
                 if len(keys) > 1 or inline:
-                    order_paths.add(path + "." + ".".join(parts))
-                target[name] = inline + [render(child) for child in sorted(keys)]
+                    order_paths.add(child_path)
+                target[name] = inline + [render(child, child_path) for child in sorted(keys)]
             else:
                 if name in target or len(keys) != 1:
                     raise ValueError(f"Multiple values for singleton {path}.{name}.")
-                target[name] = render(keys[0])
+                target[name] = render(keys[0], child_path)
         return payload
 
-    doc = {model: render(root)}
+    doc = {model: render(root, model)}
     if len(visited) != len(nodes):
         raise ValueError("Saved source rows include disconnected elements.")
     return doc, sorted(order_paths)
@@ -216,11 +299,14 @@ def read_documents(session, package_ids):
             for row in query.to_local_iterator():
                 by_id[str(row["SCOPE_ID"])].append(row)
         except Exception as exc:
-            read_error = str(exc)
+            read_error = {"error_type": type(exc).__name__, "detail": str(exc) or type(exc).__name__}
+            query_id = getattr(exc, "sfqid", None) or getattr(exc, "query_id", None)
+            if query_id:
+                read_error["query_id"] = str(query_id)
         for rid in requested:
             entry = dict(model=model, scope=scope, source_table=source, source_record_id=rid)
             if read_error is not None:
-                entry.update(status="READ_ERROR", detail=read_error)
+                entry.update(status="READ_ERROR", **read_error)
             elif not by_id[rid]:
                 entry.update(status="NO_SAVED_ROOT", detail="No source-scoped DIM row was returned.")
             else:
@@ -880,10 +966,13 @@ def build_archive(documents, inventory):
     return stream.getvalue(), receipt
 
 
-def download_archive(content):
+def download_archive(content, *, diagnostics_only=False):
     """Offer the same ZIP in Snowflake Streamlit or classic notebook output."""
     name = "archer-oscal-saved-documents.zip"
     label = "Download OSCAL JSON packages"
+    if diagnostics_only:
+        name = "archer-oscal-export-diagnostics.zip"
+        label = "Download export diagnostics"
     try:
         import streamlit as st
         st.download_button(label, content, name, mime="application/zip", key="archer-oscal-saved-documents")
@@ -898,10 +987,21 @@ def run_export():
     package_ids = ["7328979", "7325110", "2881874"]
     documents, inventory = read_documents(get_active_session(), package_ids)
     blob, receipt = build_archive(documents, inventory)
-    print(f'{len(documents)} saved documents in this export.')
+    if documents:
+        print(f'{len(documents)} saved documents exported. See the receipt for coverage and validation.')
+    else:
+        print("Zero documents exported. The diagnostics ZIP contains the QA receipt only.")
+    printed_errors = set()
     for row in inventory:
         print(row["scope"], row["source_record_id"], row["model"], row["status"])
-    download_archive(blob)
+        if row["status"] in {"READ_ERROR", "GRAPH_ERROR"}:
+            signature = (row["model"], row.get("query_id"), row["detail"])
+            if signature not in printed_errors:
+                printed_errors.add(signature)
+                print("   ", row.get("error_type", "Graph error"), row["detail"])
+                if row.get("query_id"):
+                    print("    Snowflake query ID", row["query_id"])
+    download_archive(blob, diagnostics_only=not documents)
 
 
 run_export()
