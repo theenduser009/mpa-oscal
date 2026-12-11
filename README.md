@@ -1,6 +1,6 @@
 # Map the Catalog edition’s last-modified timestamp
 
-Use this page in your existing Snowflake mapper notebook. The Catalog version check already passed for edition `7220050`. The next check is whether Archer’s `LAST_UPDATED` appears as `catalog.metadata.last-modified` in UTC.
+Both metadata checks passed for edition `7220050`. The full run selected 148 editions. Continue with [Step 6](#6-preview-one-catalog-edition) to check the graph for this edition.
 
 ### 1. Copy one row into `mapping.csv`
 
@@ -112,6 +112,84 @@ In the same notebook session, run this line in a separate Python cell to see how
 ```python
 print("Catalog editions selected:", SOURCE_INPUTS["source-two-source"]["selection"]["SELECTED_ROWS"])
 ```
+
+### 6. Preview one Catalog edition
+
+The full Catalog run selected 148 editions. This check builds edition `7220050` with its topics, sections, subsections, and the shared lookups used to resolve control references.
+
+1. In the session where Step 4 passed, run the notebook’s original **Cell 5**, then **Cell 6**. If the session restarted, run original Cells 1 through 4 and the Step 4 timestamp check first.
+2. Add a **Python cell immediately below Cell 6**, paste the block below, and run that cell. Skip the original Cell 7 for this check.
+
+```python
+import copy
+import json
+
+
+def preview_catalog_edition(edition_id):
+    source_key, model = "source-two-source", "CATALOG"
+    if OSCAL_LOAD_MODE != "PREVIEW" or tuple(SELECTED_ROUTES) != ((source_key, model),):
+        raise ValueError("Select only source-two-source / CATALOG in PREVIEW.")
+
+    original, = MAPPING_CONTEXTS
+    context = copy.deepcopy(original)
+    config = context["config"]
+    if (context["source_key"] != source_key or config["OSCAL_MODEL"] != model
+            or context["routing_report"]["STATUS"] != "READY" or not context["mapping_rows"]
+            or config.get("EXECUTE_WRITES") is not False):
+        raise ValueError("Expected the ready Catalog mapping in a no-write context.")
+
+    source = SOURCE_INPUTS[source_key]
+    editions = source["source_df"]
+    root = editions.filter(editions["SOURCE_RECORD_ID"] == edition_id)
+    rows = root.select("CURATED_JSON").limit(2).collect()
+    if len(rows) != 1:
+        raise ValueError(f"Expected exactly one source row for edition {edition_id}.")
+    raw = _metadata_parse(rows[0], context).get("LAST_UPDATED")
+    expected_time = _expected_edition_timestamp(raw)  # Independent comparison from Step 4.
+
+    lookups = source["lookups_by_model"][model]
+    joined = lookups["joined_sources"]
+    levels = {"topics": None, "sections": "topics", "subsections": "sections"}
+    if set(joined) != set(levels):
+        raise ValueError("The Catalog child lookups differ from the expected three levels.")
+    parents = root.select(root["SOURCE_RECORD_ID"].alias("CONTENT_ID")).distinct()
+    scoped = {}
+    for level, parent_level in levels.items():
+        if lookups["joined_contract"][level].get("parent_binding") != parent_level:
+            raise ValueError(f"Unexpected parent binding for {level}.")
+        children = joined[level].join(parents, on="CONTENT_ID", how="leftsemi")
+        scoped[level] = children
+        parents = children.select(children["_SOURCE_RECORD_ID"].alias("CONTENT_ID")).distinct()
+
+    context["lookups"] = dict(lookups, joined_sources=scoped)
+    config["EXPECTED_SOURCE_RECORDS"] = 1
+    print(f"Building Catalog edition {edition_id}", flush=True)
+    nodes, edges = build_oscal_graph(
+        root, None, None, model, config["SOURCE_SYSTEM_NAME"], config["SOURCE_TABLE_NAME"],
+        context=context,
+    )
+    print("Checking the edition graph", flush=True)
+    counts = _load_graph(nodes, edges, config)
+    metadata_rows = (nodes.filter(nodes["ELEMENT_PATH"] == "catalog.metadata")
+                     .select("SOURCE_RECORD_ID", "METADATA_JSON").limit(2).collect())
+    if len(metadata_rows) != 1 or metadata_rows[0]["SOURCE_RECORD_ID"] != edition_id:
+        raise ValueError(f"Expected one Catalog metadata object for edition {edition_id}.")
+    metadata = metadata_rows[0]["METADATA_JSON"]
+    if isinstance(metadata, str):
+        metadata = json.loads(metadata)
+    if metadata.get("oscal-version") != "1.2.3" or metadata.get("last-modified") != expected_time:
+        raise ValueError(f"Expected OSCAL 1.2.3 and last-modified {expected_time} in the graph.")
+    if counts["source_records"] != 1 or context["graph_report"]["LINEAGE_GAPS"] != 0:
+        raise ValueError("Check the edition count and the mapping lineage gaps.")
+    print(f"PASS  edition {edition_id}  source_records=1  nodes={counts['nodes']}  edges={counts['edges']}")
+    return nodes, edges
+
+
+edition_nodes = edition_edges = None
+edition_nodes, edition_edges = preview_catalog_edition("7220050")
+```
+
+Look for `PASS  edition 7220050  source_records=1` followed by the node and edge counts. This verifies the graph’s structure and both metadata fields in memory. The shared control lookups still use notebook memory. The check leaves the target tables untouched. Package validation still requires a fresh export.
 
 <details>
 <summary>Package export and validation tools for later</summary>
