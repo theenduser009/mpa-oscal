@@ -2,14 +2,7 @@
 
 ## Package exporter and validator
 
-1. **Shell exporter.** From the repository folder, run the command below. Replace `YOUR_DEV_CONNECTION` with your Snowflake connection name from `connections.toml`. The script uses the exporter beside it in `packages` and prints the path to a fresh ZIP in the current folder. [Open the shell script](packages/build-oscal-json-packages.sh)
-
-   ```sh
-   sh packages/build-oscal-json-packages.sh YOUR_DEV_CONNECTION
-   ```
-
-   Use a Python 3 environment with `snowflake-snowpark-python` and `jsonschema[format]>=4.18` installed. If you want a plain Python cell, run `sh packages/build-oscal-json-packages.sh --print-cell > export.py`.
-
+1. **Snowflake Python cell.** In the mapper notebook, add `qa-receipt.json` from your previous export ZIP to **Files**. Copy the complete Python file into one new **+ Python** cell, run it, and click **Download OSCAL JSON packages**. The cell reads the configured routes and uses the previous receipt to select the same records for a fresh export. [Open the plain Python exporter](packages/build-oscal-json-packages.py)
 2. **Offline validator.** Open the HTML file on GitHub and click **Download raw file**. Extract the export ZIP, open the downloaded HTML in your browser, and click **Choose extracted folder**. Select the folder containing `qa-receipt.json`. [Open validate-oscal-export.html](packages/validate-oscal-export.html)
 
 The assembled Catalog for edition `7220050` **passed the OSCAL 1.2.3 schema check** in the Snowflake DEV preview. Its graph contained 1 source record, 5,521 nodes, and 5,520 edges. The edition timestamp matched `catalog.metadata.last-modified` in UTC.
