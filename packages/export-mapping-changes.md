@@ -19,16 +19,13 @@ In `routes_config.json`, find the route with `source_key` = `source-two-control-
 
 ## Catalog version mapping
 
-For the edition route, check these columns in your installed `mapping.csv`. If another row already writes this target for the same source, review that row first. A Component Definition Preview only exercises the Component Definition route; the Catalog row needs a separate Catalog Preview.
+If your `mapping.csv` uses the same 23 columns as the Git copy and the edition route has no row for this target, append the row below. If a row already writes this path on the same route, review it for `VALUE_SOURCE=CONFIG` before adding anything.
 
-| CSV column | Value for this row |
-| --- | --- |
-| `SOURCE_KEY` | `source-two-source` |
-| `OSCAL_MODEL` | `Catalog - Metadata` |
-| `SOURCE_FIELD_NAME` | `OSCAL_VERSION` |
-| `VALUE_SOURCE` | `CONFIG` |
-| `TRANSFORM_ID` | `direct` |
-| `OSCAL_ELEMENT_PATH` | `catalog.metadata.oscal-version` |
+```csv
+OSCAL_VERSION,Catalog - Metadata,catalog.metadata.oscal-version,Version of the target OSCAL model.,APPROVED,direct,source-two-source,omit,N,CONFIG,,,,,,,,,,,,,catalog-edition:metadata:oscal-version
+```
+
+The row compiled locally and produced `catalog.metadata.oscal-version` = `1.2.3` on a test edition. To verify it in DEV, select `source-two-source` and `CATALOG` in a separate Preview run. The Component Definition Preview exercises its own route.
 
 ## Check the complete findings
 
