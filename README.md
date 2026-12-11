@@ -1,6 +1,6 @@
 # Map the Catalog edition’s last-modified timestamp
 
-Both metadata checks passed for edition `7220050`. The full run selected 148 editions. Continue with [Step 6](#6-preview-one-catalog-edition) to check the graph for this edition.
+Edition `7220050` passed the DEV graph check with **1 source record, 5,521 nodes, and 5,520 edges**. Continue with [Step 7](#7-validate-the-preview-catalog-json) to validate the assembled Catalog JSON.
 
 ### 1. Copy one row into `mapping.csv`
 
@@ -190,6 +190,70 @@ edition_nodes, edition_edges = preview_catalog_edition("7220050")
 ```
 
 Look for `PASS  edition 7220050  source_records=1` followed by the node and edge counts. This verifies the graph’s structure and both metadata fields in memory. The shared control lookups still use notebook memory. The check leaves the target tables untouched. Package validation still requires a fresh export.
+
+### 7. Validate the preview Catalog JSON
+
+Use the same notebook session where the edition passed Step 6. This check assembles the Catalog from the preview and applies the exporter's embedded NIST OSCAL 1.2.3 schema.
+
+1. Download the Python file below and upload it to the notebook’s **Files** panel, next to `routes_config.json`. Keep its name `build-oscal-json-packages.py`. [Download the exporter Python file](https://github.com/theenduser009/mpa-oscal/raw/1a6784b2a6679a8965e7057143deca0eecb767cc/packages/build-oscal-json-packages.py)
+2. Add a **Python cell directly below the single-edition preview cell**. Paste this block and run only the new cell.
+
+```python
+def validate_preview_catalog(nodes, edges):
+    import hashlib
+    from pathlib import Path
+
+    exporter = Path("build-oscal-json-packages.py")
+    if not exporter.is_file():
+        raise FileNotFoundError(f"Upload {exporter.name} beside routes_config.json.")
+    source = exporter.read_text(encoding="utf-8-sig")
+    expected_hash = "b94eca58837e9233f7806e924d84c6bac0fc349d310158dbd31117d34d92bd65"
+    if hashlib.sha256(source.encode("utf-8")).hexdigest() != expected_hash:
+        raise ValueError("Use the exporter file linked in Step 7.")
+    # The pinned file ends by running the saved-data export. Load only its definitions.
+    definitions, marker, tail = source.rpartition("\nrun_export()")
+    if not marker or tail.strip():
+        raise ValueError("Unexpected exporter entry point.")
+    helpers = {"__name__": "catalog_preview_helpers"}
+    exec(compile(definitions, exporter.name, "exec"), helpers)
+
+    def export_rows():
+        for n in nodes.to_local_iterator():
+            yield {
+                "ROW_KIND": "NODE", "ROW_KEY": n["NODE_KEY"].upper(),
+                "ELEMENT_TYPE": n["ELEMENT_TYPE"], "PAYLOAD_JSON": n["METADATA_JSON"],
+                "NODE_UUID": n["OSCAL_UUID"], "SOURCE_SYSTEM": n["SOURCE_SYSTEM_NAME"],
+                "SOURCE_TABLE": n["SOURCE_TABLE_NAME"], "SOURCE_RECORD_ID": n["SOURCE_RECORD_ID"],
+            }
+        for e in edges.to_local_iterator():
+            if e["DEPENDENCY_TYPE"] != "CONTAINS":
+                raise ValueError("Unexpected edge type in the Catalog preview.")
+            yield {
+                "ROW_KIND": "EDGE", "ROW_KEY": e["EDGE_KEY"].upper(),
+                "PARENT_KEY": e["FK_SOURCE_ELEMENT_HASH"].upper(),
+                "CHILD_KEY": e["FK_TARGET_ELEMENT_HASH"].upper(),
+                "PARENT_UUID": e["SOURCE_OSCAL_UUID"], "CHILD_UUID": e["TARGET_OSCAL_UUID"],
+            }
+
+    edition = "7220050"
+    path = f"editions/{edition}/catalog.json"
+    document, _ = helpers["_assemble_graph"](export_rows(), "catalog", edition)
+    report = helpers["check_packaged_schemas"]({path: document})[path]
+    print(f"Catalog schema {report['status']}  edition {edition}  OSCAL 1.2.3")
+    if report.get("reason"):
+        print(report["reason"])
+    for error in report["errors"][:5]:
+        print(error["pointer"], error["message"])
+    return document, report
+
+
+edition_document = edition_schema_result = None
+if globals().get("edition_nodes") is None or globals().get("edition_edges") is None:
+    raise ValueError("Run the single-edition preview in Step 6 in this session first.")
+edition_document, edition_schema_result = validate_preview_catalog(edition_nodes, edition_edges)
+```
+
+Read the line beginning `Catalog schema`. A `PASS` validates this preview document. A `FAIL` prints up to five findings with their JSON paths. A `NOT_RUN` prints the reason the validator could not finish. The check leaves the saved package and DEV tables untouched.
 
 <details>
 <summary>Package export and validation tools for later</summary>
