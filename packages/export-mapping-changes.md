@@ -10,7 +10,7 @@ In `routes_config.json`, find the route with `source_key` = `source-two-control-
 
 | Model | What the validation report shows | What to change or confirm |
 | --- | --- | --- |
-| Catalog | Missing `metadata.oscal-version` and `metadata.last-modified`. | On the edition route (`source-two-source`, `CATALOG`), check for `OSCAL_VERSION` = `1.2.3` in `constant_values`. In `mapping.csv`, map that config value to `catalog.metadata.oscal-version` if the row is absent. For `last-modified`, confirm which timestamp represents an edition revision and its timezone. The UTC confirmation covered Control Standards. |
+| Catalog | Missing `metadata.oscal-version` and `metadata.last-modified`. | The one-edition preview confirmed `oscal-version` = `1.2.3`. The owner confirmed the edition’s `LAST_UPDATED` tracks content changes and uses UTC. [Apply the edition timestamp mapping and run the single-edition check](catalog-edition-last-modified.md). |
 | Profile | Missing `imports`, `metadata.title`, `metadata.last-modified` and `metadata.version`. | Map the profile title, revision timestamp and document version. Build each import from the intended catalog edition and the applicable control selection. `metadata.version` describes the document revision. The schema version belongs in `metadata.oscal-version`. |
 | System Security Plan | Missing `import-profile`. `metadata.published` and `metadata.last-modified` fail the OSCAL date-time checks. | Resolve the profile for the package, then write its import href. Check the two SSP timestamp inputs and their timezone before formatting them. |
 | Assessment Plan | Missing `metadata`, `import-ssp` and `reviewed-controls`. One package also has a non-string `tasks[0].remarks`. | Populate document metadata, link the governing SSP, and map the controls in scope for this assessment. Inspect the task remarks source and emit its actual text when present. |
@@ -19,13 +19,7 @@ In `routes_config.json`, find the route with `source_key` = `source-two-control-
 
 ## Catalog version mapping
 
-If your `mapping.csv` uses the same 23 columns as the Git copy and the edition route has no row for this target, append the row below. If a row already writes this path on the same route, review it for `VALUE_SOURCE=CONFIG` before adding anything.
-
-```csv
-OSCAL_VERSION,Catalog - Metadata,catalog.metadata.oscal-version,Version of the target OSCAL model.,APPROVED,direct,source-two-source,omit,N,CONFIG,,,,,,,,,,,,,catalog-edition:metadata:oscal-version
-```
-
-The row compiled locally and produced `catalog.metadata.oscal-version` = `1.2.3` on a test edition. To verify it in DEV, select `source-two-source` and `CATALOG` in a separate Preview run. The Component Definition Preview exercises its own route.
+The deployed edition route already has the `OSCAL_VERSION` mapping. The single-edition DEV preview returned `catalog.metadata.oscal-version = 1.2.3`. The new timestamp mapping uses a separate CSV row. [Catalog edition timestamp edits](catalog-edition-last-modified.md)
 
 ## Check the complete findings
 
