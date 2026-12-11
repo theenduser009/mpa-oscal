@@ -4,6 +4,8 @@ Open your existing seven-cell mapper notebook. This update uses UTC for Control 
 
 ## 1. Edit Cell 4
 
+[Open the two replacement functions as a Python file](cell-4-utc-functions.py). In Snowflake, find the cell that defines `_native_catalog_timestamp`.
+
 Find `def _native_catalog_timestamp(` and replace that entire function with this block.
 
 ```python
