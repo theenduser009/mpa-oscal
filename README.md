@@ -2,7 +2,7 @@
 
 The assembled Catalog for edition `7220050` **passed the OSCAL 1.2.3 schema check** in the Snowflake DEV preview. Its graph contained 1 source record, 5,521 nodes, and 5,520 edges. The edition timestamp matched `catalog.metadata.last-modified` in UTC.
 
-**Next package check.** After the updated Catalog is saved in DEV, open a fresh export in the package validator. For `editions/7220050/catalog.json`, look for schema `PASS` and SHA-256 `MATCH`. The saved-package check is pending.
+**Next step.** [Open the DEV preflight cell](#8-run-the-dev-preflight) to compare the validated edition with the configured DEV targets. The database save and fresh package check are pending.
 
 ### 1. Copy one row into `mapping.csv`
 
@@ -980,6 +980,104 @@ edition_document, edition_schema_result = validate_preview_catalog(edition_nodes
 ```
 
 Look for the line beginning `Catalog schema`. A `PASS` validates this preview document. A `FAIL` prints up to five findings with JSON paths. A `NOT_RUN` prints the reason the schema check could not finish. The check leaves the saved package and DEV tables untouched.
+
+### 8. Run the DEV preflight
+
+In the Snowflake session where Step 7 printed `Catalog schema PASS`, add **one new Python cell below Step 7**. Use the copy button on the block below, paste it into the new cell, and run only that cell. Keep `PREVIEW` selected.
+
+The cell reads the edition and target configuration from your session. It uses temporary staging to compare the edition with DEV and reports the proposed changes. It performs no writes to the target tables.
+
+```python
+def preview_catalog_database_changes():
+    original, = MAPPING_CONTEXTS
+    config = original["config"]
+    source_key, model = original["source_key"], config["OSCAL_MODEL"]
+    route = (source_key, model)
+    if (model != "CATALOG" or OSCAL_LOAD_MODE != "PREVIEW" or config.get("EXECUTE_WRITES") is not False
+            or tuple(SELECTED_ROUTES) != (route,)):
+        raise ValueError("Use the single Catalog route in PREVIEW for this target comparison.")
+    if (globals().get("edition_schema_result") or {}).get("status") != "PASS":
+        raise ValueError("This session needs the Catalog schema PASS from Step 7.")
+    checked_document = globals().get("edition_document")
+    checked_nodes = globals().get("edition_nodes")
+    if checked_nodes is None or not isinstance(checked_document, dict) or "catalog" not in checked_document:
+        raise ValueError("The validated Catalog preview is missing from this session.")
+    roots = (checked_nodes.filter(checked_nodes["ELEMENT_PATH"] == "catalog")
+             .select("SOURCE_RECORD_ID").limit(2).collect())
+    if len(roots) != 1:
+        raise ValueError("Expected one Catalog root from Step 6.")
+    edition_id = roots[0]["SOURCE_RECORD_ID"]
+
+    # Validate the exact destinations against the route approved by the notebook.
+    _load_effective_route(config, require_write=False, route=original["route"])
+    dim, fact = config["TARGET_DIM"].split("."), config["TARGET_FACT"].split(".")
+    if (len(dim) != 3 or len(fact) != 3 or dim[:2] != fact[:2]
+            or not dim[0].endswith("_DEV") or dim[2] == fact[2]):
+        raise ValueError("Expected distinct configured targets in the same DEV schema.")
+    print("Catalog route write_allowed:", config["WRITE_ALLOWED"], flush=True)
+
+    source = SOURCE_INPUTS[source_key]
+    editions = source["source_df"]
+    root = editions.filter(editions["SOURCE_RECORD_ID"] == edition_id)
+    if root.count() != 1:
+        raise ValueError(f"Expected exactly one source row for edition {edition_id}.")
+
+    lookups = source["lookups_by_model"][model]
+    levels = {"topics": None, "sections": "topics", "subsections": "sections"}
+    if set(lookups["joined_sources"]) != set(levels):
+        raise ValueError("The Catalog child lookups differ from those checked in Step 6.")
+    parents = root.select(root["SOURCE_RECORD_ID"].alias("CONTENT_ID")).distinct()
+    scoped_children = {}
+    for level, parent_level in levels.items():
+        if lookups["joined_contract"][level].get("parent_binding") != parent_level:
+            raise ValueError(f"Unexpected parent binding for {level}.")
+        children = lookups["joined_sources"][level].join(parents, on="CONTENT_ID", how="leftsemi")
+        scoped_children[level] = children
+        parents = children.select(children["_SOURCE_RECORD_ID"].alias("CONTENT_ID")).distinct()
+
+    scoped_source = dict(
+        source,
+        source_df=root,
+        selection=dict(source["selection"], SELECTED_ROWS=1),
+        lookups_by_model={model: dict(lookups, joined_sources=scoped_children)},
+    )
+    print(f"Comparing edition {edition_id} with DEV", flush=True)
+    try:
+        graphs, report = run_oscal_pipeline({source_key: scoped_source}, [original], load_mode="PREVIEW")
+    except PipelineError as exc:
+        failure = exc.report
+        print("DEV preflight stopped:", failure.get("error_message") or failure["status"])
+        details = failure.get("load_error", {}).get("preflight_details")
+        if details:
+            print("Preflight details:", details)
+        raise
+    group, = report["groups"]
+    load = group["load"]
+    if (report["status"] != "PREVIEW_COMPLETE" or report["writes_executed"] is not False
+            or load["status"] != "PREVIEW_PASSED_NO_TARGET_DML" or load["storage_verified"] is not True
+            or load["pre_write_validation_passed"] is not True or load["source_records"] != 1
+            or load["target_dml_attempted"] is not False or load["lineage_gaps"] != 0):
+        raise ValueError(f"Catalog storage preflight did not pass: {load['status']}.")
+
+    graph = graphs[route]
+    candidate, schema = validate_preview_catalog(graph["nodes"], graph["edges"])
+    if schema["status"] != "PASS" or candidate != checked_document:
+        raise ValueError("The staged Catalog differs from the validated edition or failed schema validation.")
+
+    print(f"DEV preflight PASS  edition {edition_id}  source_records=1")
+    for kind, name in (("D", "DIM"), ("F", "FACT")):
+        counts = load["expected_changes"][kind]
+        print(f"{name}  inserts={counts['INSERTS']}  updates={counts['UPDATES']}  unchanged={counts['UNCHANGED']}")
+    print("Property retirements:", load["approved_retirement"])
+    print("Identity migrations:", load["identity_migration"])
+    return graph, load
+
+
+edition_target_graph = edition_target_preflight = None
+edition_target_graph, edition_target_preflight = preview_catalog_database_changes()
+```
+
+Look for `Catalog route write_allowed`, `DEV preflight PASS`, and the `DIM` and `FACT` change counts. The last two lines report any property retirements and identity migrations. If the comparison stops, the `DEV preflight stopped` message identifies the loader error.
 
 <details>
 <summary>Package export and validation tools for later</summary>
