@@ -284,6 +284,89 @@ def _assemble_graph(rows, model, scope_id):
     return doc, sorted(order_paths)
 
 
+def _requirement_standard_ids(props):
+    """Read the mapped Archer standard references from one implemented requirement."""
+    ids = set()
+    if not isinstance(props, list):
+        return ids, 1
+    unreadable = 0
+    for prop in props:
+        if not isinstance(prop, dict):
+            unreadable += 1
+            continue
+        if prop.get("ns") != "urn:archer:source:v1" or prop.get("name") != "archer-control-standard-reference":
+            continue
+        try:
+            value = prop.get("value")
+            refs = json.loads(value, object_pairs_hook=_unique_members) if isinstance(value, str) else None
+        except (ValueError, RecursionError):
+            refs = None
+        for ref in refs if isinstance(refs, list) else [refs]:
+            if isinstance(ref, dict):
+                if any(ref.get(k) is not None and str(ref[k]) != v for k, v in (("LevelId", "41"), ("ModuleId", "66"))):
+                    unreadable += 1
+                    continue
+                ref = ref.get("ContentId")
+            if type(ref) in (int, str) and re.fullmatch(r"[1-9][0-9]*", str(ref)):
+                ids.add(str(ref))
+            else:
+                unreadable += 1
+    return ids, unreadable
+
+
+def _package_component_associations(package_ids, documents, inventory):
+    """Find related standards among Component Definitions included in this batch."""
+    standards = {str(row["source_record_id"]): row["path"] for row in inventory
+                 if row["model"] == "component-definition" and row["scope"] == "control-standard"
+                 and row["status"] == "EXPORTED" and row.get("path") in documents}
+    results = []
+    for rid in package_ids:
+        row = dict(model="component-definition", scope="package", source_record_id=str(rid))
+        results.append(row)
+        ssp_path = f"packages/{rid}/system-security-plan.json"
+        if ssp_path not in documents:
+            row.update(status="SSP_UNAVAILABLE", detail="The package SSP was unavailable for checking standard references.")
+            continue
+        if not standards:
+            row.update(status="COMPONENT_DEFINITION_UNAVAILABLE", detail="This batch has no exported Control Standard Component Definition to check.")
+            continue
+        ssp = documents[ssp_path]["system-security-plan"]
+        implementation = ssp.get("control-implementation", {})
+        requirements = implementation.get("implemented-requirements", []) if isinstance(implementation, dict) else None
+        matches = []
+        referenced_ids = set()
+        unreadable = 0
+        if not isinstance(requirements, list):
+            unreadable = 1
+            requirements = []
+        for index, requirement in enumerate(requirements):
+            if not isinstance(requirement, dict):
+                unreadable += 1
+                continue
+            ids, errors = _requirement_standard_ids(requirement.get("props", []))
+            unreadable += errors
+            referenced_ids.update(ids)
+            for standard_id in sorted(ids.intersection(standards)):
+                matches.append(dict(requirement_uuid=requirement.get("uuid"), control_id=requirement.get("control-id"),
+                                    requirement_path=f"/system-security-plan/control-implementation/implemented-requirements/{index}",
+                                    standard_source_id=standard_id, component_definition_path=standards[standard_id]))
+        row["ssp_path"] = ssp_path
+        row["checked_standard_ids"] = sorted(standards)
+        row["referenced_standard_ids"] = sorted(referenced_ids)
+        if unreadable:
+            row["unreadable_reference_count"] = unreadable
+        if matches:
+            row.update(status="RELATED_STANDARD_MATCH", matches=matches,
+                       detail="An SSP requirement references the source Control Standard of an exported Component Definition. This records standard applicability.")
+        elif unreadable:
+            row.update(status="UNREADABLE_STANDARD_REFERENCE", detail="Some saved requirement references could not be read as Control Standard IDs. No readable ID matched an exported definition.")
+        elif referenced_ids:
+            row.update(status="NO_EXPORTED_STANDARD_MATCH", detail="The saved SSP references other Control Standards. None matches the definitions exported in this batch.")
+        else:
+            row.update(status="NO_SAVED_STANDARD_REFERENCE", detail="The exported SSP has no saved Control Standard reference on its implemented requirements.")
+    return results
+
+
 def read_documents(session, package_ids):
     """Export root-scoped saved graphs, plus separately identified source records."""
     ids = list(dict.fromkeys(str(i) for i in package_ids))
@@ -326,11 +409,7 @@ def read_documents(session, package_ids):
                 except (ValueError, TypeError, RecursionError) as exc:
                     entry.update(status="GRAPH_ERROR", detail=str(exc))
             inventory.append(entry)
-        if model == "component-definition":
-            for rid in ids:
-                inventory.append(dict(model=model, scope="package", source_record_id=rid,
-                                      status="NO_CONFIRMED_PACKAGE_LINK",
-                                      detail="No direct package route or confirmed link to a Component Definition."))
+    inventory.extend(_package_component_associations(ids, documents, inventory))
     return documents, inventory
 
 import posixpath
