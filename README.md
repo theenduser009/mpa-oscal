@@ -2,7 +2,7 @@
 
 The assembled Catalog for edition `7220050` **passed the OSCAL 1.2.3 schema check** in the Snowflake DEV preview. Its graph contained 1 source record, 5,521 nodes, and 5,520 edges. The edition timestamp matched `catalog.metadata.last-modified` in UTC.
 
-**Next step.** After the DEV preflight passes, [review the proposed Catalog changes](#9-review-the-proposed-catalog-changes) before saving.
+**Ready to save after Step 9?** [Jump to Step 10 and copy the one-edition save cell](#10-save-reviewed-catalog-edition-7220050).
 
 ### 1. Copy one row into `mapping.csv`
 
@@ -1207,6 +1207,146 @@ review_catalog_preview()
 ```
 
 Start with the `updated node` line that has the largest count. The last line confirms that the current counts match the preflight. Review the reported changes before committing the edition.
+
+### 10. Save reviewed Catalog edition 7220050
+
+Use the same Snowflake notebook session that passed Steps 7–9. This cell expects the original Cell 6 loader to have its `check_before_commit` hook installed and the original Cell 1 to have reloaded `run.mode` as `COMMIT` for the reviewed DEV Catalog route.
+
+Copy the entire Python block below into **one new Python cell immediately below Step 9**. Run **only that new cell, once**. The write is scoped to the reviewed changes for edition `7220050`.
+
+```python
+def save_reviewed_catalog_edition():
+    import json
+    from collections import Counter
+    from inspect import signature
+
+    edition = "7220050"
+    expected = {"D": {"INSERTS": 1, "UPDATES": 899, "UNCHANGED": 4621},
+                "F": {"INSERTS": 1, "UPDATES": 0, "UNCHANGED": 5519}}
+    graph_size = {"source_records": 1, "nodes": 5521, "edges": 5520}
+    group = "catalog.groups[]"
+    subgroup = group + ".groups[]"
+    leaf = subgroup + ".groups[]"
+    meta = "catalog.metadata"
+    prop = meta + ".props[]"
+    approved = {
+        ("updated node", "catalog.controls[]", "props"): 528,
+        ("updated node", leaf, "props"): 216,
+        ("updated node", leaf + ".controls[]", "props"): 117,
+        ("updated node", subgroup, "props"): 27,
+        ("updated node", group, "props"): 8,
+        ("updated node", prop, "value"): 1,
+        ("updated node", leaf, "parts, props"): 1,
+        ("updated node", meta, "last-modified (added), oscal-version (added)"): 1,
+        ("inserted node", prop, ""): 1,
+        ("inserted edge", meta, prop): 1,
+    }
+
+    graph = globals().get("edition_target_graph")
+    preview = globals().get("edition_target_preflight")
+    document = globals().get("edition_document")
+    if not graph or not preview or not document:
+        raise ValueError("Use the live session containing the reviewed edition.")
+    ctx = graph["context"]
+    config = ctx["config"]
+    route = (ctx["source_key"], "CATALOG")
+    if (OSCAL_LOAD_MODE != "COMMIT" or tuple(SELECTED_ROUTES) != (route,)
+            or ROUTES.get(route) != ctx["route"] or config["OSCAL_MODEL"] != route[1]
+            or config["EXPECTED_SOURCE_RECORDS"] != 1 or config.get("EXECUTE_WRITES") is not False
+            or config.get("VERIFIED") is not True or config.get("WRITE_ALLOWED") is not True
+            or config.get("LINEAGE_GAP_COUNT") != 0
+            or any(not config[k].split(".")[0].endswith("_DEV") for k in ("TARGET_DIM", "TARGET_FACT"))):
+        raise ValueError("Expected COMMIT mode and the same write-enabled DEV Catalog route.")
+    _load_effective_route(config, require_write=True, route=ctx["route"])
+    if "check_before_commit" not in signature(validate_and_load_oscal).parameters:
+        raise ValueError("Install the before-commit check and run the original Cell 6.")
+    if (preview.get("status") != "PREVIEW_PASSED_NO_TARGET_DML" or preview.get("writes_executed") is not False
+            or preview.get("expected_changes") != expected or any(preview.get(k) != v for k, v in graph_size.items())
+            or any(any(preview[k].values()) for k in ("approved_retirement", "identity_migration"))):
+        raise ValueError("Step 8 no longer matches the reviewed edition.")
+
+    def same_document(left, right):
+        if type(left) is not type(right):
+            return False
+        if isinstance(left, dict):
+            return left.keys() == right.keys() and all(same_document(left[k], right[k]) for k in left)
+        if isinstance(left, list):
+            return len(left) == len(right) and all(same_document(a, b) for a, b in zip(left, right))
+        return left == right
+
+    def verify_prepared(prepared):
+        def require(ok, code):
+            if not ok:
+                raise LoadError(code)
+
+        names = prepared["names"]
+        require(prepared["graph"] == graph_size and prepared["changes"] == expected, "EDITION_CHANGE_COUNTS_DIFFER")
+        require("M" not in names and not any(prepared["retirement_counts"].values())
+                and not any(prepared.get("identity_migration", {}).values()), "EDITION_MIGRATION_OR_RETIREMENT")
+        nodes, edges = session.table(names["N"]), session.table(names["E"])
+        ids = nodes.select("SOURCE_RECORD_ID").distinct().limit(2).collect()
+        require(len(ids) == 1 and ids[0]["SOURCE_RECORD_ID"] == edition, "EDITION_SCOPE_CHANGED")
+        candidate, schema = validate_preview_catalog(nodes, edges)
+        require(schema["status"] == "PASS" and same_document(candidate, document), "EDITION_DOCUMENT_CHANGED")
+
+        # Read the candidate and baseline frozen for this transaction.
+        baseline = dict(config, TARGET_DIM=names["BD"], TARGET_FACT=names["BF"])
+        comparison = catalog_review_rows({"nodes": nodes, "edges": edges}, baseline)
+        paths, new_edges = {}, []
+        totals = {"D": Counter(), "F": Counter()}
+        groups = Counter()
+        for row in comparison.to_local_iterator():
+            kind, op = row["KIND"], row["OPERATION"]
+            require(kind in totals and op in expected[kind], "EDITION_IDENTITY_OR_OPERATION_CHANGED")
+            totals[kind][op] += 1
+            if kind == "D":
+                path = row["LOCATION"]
+                paths[row["KEY_TEXT"]] = path
+                if op == "UPDATES":
+                    fields = ", ".join(sorted(json.loads(row["DETAIL"])))
+                    groups["updated node", path, fields] += 1
+                elif op == "INSERTS":
+                    groups["inserted node", path, ""] += 1
+            elif op == "INSERTS":
+                new_edges.append((row["LOCATION"], row["DESTINATION"]))
+        for parent, child in new_edges:
+            require(parent in paths and child in paths, "EDITION_EDGE_ENDPOINT_CHANGED")
+            groups["inserted edge", paths[parent], paths[child]] += 1
+        require(all(totals[k][op] == n for k, counts in expected.items() for op, n in counts.items())
+                and groups == approved, "EDITION_REVIEW_CHANGED")
+        print("Verified the approved edition and change groups before target writes.", flush=True)
+
+    receipts = globals().setdefault("catalog_single_edition_receipts", {})
+    key = (edition, config["RUN_ID"])
+    if key in receipts:
+        if receipts[key].get("status") == "COMMITTED_AND_VERIFIED":
+            print("Previously saved in this session:", edition, "COMMITTED_AND_VERIFIED")
+            return receipts[key]
+        raise ValueError("This save was already attempted. Reconcile its receipt before retrying.")
+    receipts[key] = {"status": "SAVE_STARTED"}
+    try:
+        saved = validate_and_load_oscal(
+            graph["nodes"], graph["edges"], dict(config, EXECUTE_WRITES=True),
+            check_before_commit=verify_prepared,
+        )
+    except LoadError as error:
+        receipts[key] = dict(error.details)
+        print("Save stopped:", error.code, "phase:", error.details.get("phase"),
+              "persisted:", error.details.get("persisted"), flush=True)
+        raise
+    receipts[key] = saved
+    if (saved["status"] != "COMMITTED_AND_VERIFIED" or saved["committed"] is not True
+            or saved["persisted"] is not True or saved["expected_changes"] != expected):
+        receipts[key] = dict(saved, status="SAVE_RECEIPT_INCONSISTENT")
+        raise RuntimeError("Inspect the save receipt before any retry.")
+    print(f"COMMITTED_AND_VERIFIED  edition {edition}  nodes={saved['nodes']}  edges={saved['edges']}")
+    return saved
+
+
+catalog_edition_save = save_reviewed_catalog_edition()
+```
+
+A successful database readback prints `COMMITTED_AND_VERIFIED  edition 7220050  nodes=5521  edges=5520`. After the attempt, restore `run.mode` to `PREVIEW`, save the config, and run only the original Cell 1. If the session disconnects or the commit outcome is unclear, check the stored edition and receipt before retrying.
 
 <details>
 <summary>Package export and validation tools for later</summary>
