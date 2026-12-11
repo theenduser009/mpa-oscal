@@ -2,7 +2,7 @@
 
 The assembled Catalog for edition `7220050` **passed the OSCAL 1.2.3 schema check** in the Snowflake DEV preview. Its graph contained 1 source record, 5,521 nodes, and 5,520 edges. The edition timestamp matched `catalog.metadata.last-modified` in UTC.
 
-**Next step.** [Open the DEV preflight cell](#8-run-the-dev-preflight) to compare the validated edition with the configured DEV targets. The database save and fresh package check are pending.
+**Next step.** After the DEV preflight passes, [review the proposed Catalog changes](#9-review-the-proposed-catalog-changes) before saving.
 
 ### 1. Copy one row into `mapping.csv`
 
@@ -1078,6 +1078,135 @@ edition_target_graph, edition_target_preflight = preview_catalog_database_change
 ```
 
 Look for `Catalog route write_allowed`, `DEV preflight PASS`, and the `DIM` and `FACT` change counts. The last two lines report any property retirements and identity migrations. If the comparison stops, the `DEV preflight stopped` message identifies the loader error.
+
+### 9. Review the proposed Catalog changes
+
+In the same Snowflake session where Step 8 passed, **add one Python cell immediately below Step 8**. Copy the block below, paste it into that cell, and run only that cell. Keep `PREVIEW` selected.
+
+This read-only comparison uses the edition and destinations selected in Step 8. It groups updated nodes by Catalog path and changed JSON fields, and shows the paths for inserted nodes and relationships. It checks the totals against Step 8 before printing them.
+
+```python
+def catalog_review_rows(graph, cfg):
+    from snowflake.snowpark.functions import call_function, col
+
+    nodes = graph["nodes"].select_expr(
+        "UPPER(NODE_KEY) AS KEY_TEXT", "ELEMENT_PATH AS LOCATION",
+        "PARSE_JSON(METADATA_JSON) AS PROPOSED", "ELEMENT_TYPE AS NEW_TYPE",
+        "REPLACE(OSCAL_UUID, '-', '') AS NEW_UUID", "SOURCE_RECORD_ID AS NEW_OWNER",
+        "SOURCE_SYSTEM_NAME AS NEW_SYSTEM", "SOURCE_TABLE_NAME AS NEW_SOURCE",
+    )
+    saved = session.table(cfg["TARGET_DIM"]).select(
+        call_function("HEX_ENCODE", col(cfg["DIM_PK_COLUMN"])).alias("SAVED_KEY"),
+        col("METADATA_JSON").alias("SAVED"), col("ELEMENT_TYPE").alias("OLD_TYPE"),
+        col("OSCAL_UUID").alias("OLD_UUID"), col("SOURCE_RECORD_ID").alias("OLD_OWNER"),
+        col("SOURCE_SYSTEM_NAME").alias("OLD_SYSTEM"), col("SOURCE_TABLE_NAME").alias("OLD_SOURCE"),
+    )
+    paired = nodes.join(saved, nodes["KEY_TEXT"] == saved["SAVED_KEY"], how="left")
+    operation = """CASE WHEN SAVED_KEY IS NULL THEN 'INSERTS'
+        WHEN NEW_TYPE IS DISTINCT FROM OLD_TYPE OR NEW_UUID IS DISTINCT FROM OLD_UUID
+          OR NEW_OWNER IS DISTINCT FROM OLD_OWNER OR NEW_SYSTEM IS DISTINCT FROM OLD_SYSTEM
+          OR NEW_SOURCE IS DISTINCT FROM OLD_SOURCE THEN 'IDENTITY_CHANGED'
+        WHEN PROPOSED IS DISTINCT FROM SAVED THEN 'UPDATES' ELSE 'UNCHANGED' END"""
+    paired = paired.select_expr("KEY_TEXT", "LOCATION", "PROPOSED", "SAVED", operation + " AS OPERATION")
+
+    changed_keys = """FILTER(ARRAY_DISTINCT(ARRAY_CAT(OBJECT_KEYS(PROPOSED), OBJECT_KEYS(SAVED))),
+        k -> GET(PROPOSED, k::VARCHAR) IS DISTINCT FROM GET(SAVED, k::VARCHAR))"""
+    labels = f"""TRANSFORM({changed_keys}, k -> k::VARCHAR || CASE
+        WHEN GET(SAVED, k::VARCHAR) IS NULL THEN ' (added)'
+        WHEN GET(PROPOSED, k::VARCHAR) IS NULL THEN ' (removed)'
+        WHEN IS_ARRAY(GET(SAVED, k::VARCHAR)) AND IS_ARRAY(GET(PROPOSED, k::VARCHAR))
+         AND ARRAY_SIZE(ARRAY_EXCEPT(AS_ARRAY(GET(SAVED, k::VARCHAR)), AS_ARRAY(GET(PROPOSED, k::VARCHAR)))) = 0
+         AND ARRAY_SIZE(ARRAY_EXCEPT(AS_ARRAY(GET(PROPOSED, k::VARCHAR)), AS_ARRAY(GET(SAVED, k::VARCHAR)))) = 0
+        THEN ' (array order only)' ELSE '' END)"""
+    node_rows = paired.select_expr(
+        "'D' AS KIND", "OPERATION", "KEY_TEXT", "LOCATION",
+        f"IFF(OPERATION='UPDATES', TO_JSON(ARRAY_SORT({labels})), '[]') AS DETAIL",
+        "NULL::VARCHAR AS DESTINATION",
+    )
+
+    edges = graph["edges"].select_expr(
+        "UPPER(EDGE_KEY) AS KEY_TEXT", "UPPER(FK_SOURCE_ELEMENT_HASH) AS LOCATION",
+        "UPPER(FK_TARGET_ELEMENT_HASH) AS DESTINATION", "DEPENDENCY_TYPE AS NEW_TYPE",
+        "REPLACE(SOURCE_OSCAL_UUID, '-', '') AS NEW_PARENT", "REPLACE(TARGET_OSCAL_UUID, '-', '') AS NEW_CHILD",
+    )
+    saved = session.table(cfg["TARGET_FACT"]).select(
+        call_function("HEX_ENCODE", col(cfg["FACT_PK_COLUMN"])).alias("SAVED_KEY"),
+        call_function("HEX_ENCODE", col("FK_SOURCE_ELEMENT_HASH")).alias("OLD_FROM"),
+        call_function("HEX_ENCODE", col("FK_TARGET_ELEMENT_HASH")).alias("OLD_TO"),
+        col("DEPENDENCY_TYPE").alias("OLD_TYPE"), col("SOURCE_OSCAL_UUID").alias("OLD_PARENT"),
+        col("TARGET_OSCAL_UUID").alias("OLD_CHILD"),
+    )
+    paired = edges.join(saved, edges["KEY_TEXT"] == saved["SAVED_KEY"], how="left")
+    operation = """CASE WHEN SAVED_KEY IS NULL THEN 'INSERTS'
+        WHEN LOCATION IS DISTINCT FROM OLD_FROM OR DESTINATION IS DISTINCT FROM OLD_TO
+          OR NEW_TYPE IS DISTINCT FROM OLD_TYPE OR NEW_PARENT IS DISTINCT FROM OLD_PARENT
+          OR NEW_CHILD IS DISTINCT FROM OLD_CHILD THEN 'UPDATES' ELSE 'UNCHANGED' END"""
+    edge_rows = paired.select_expr("'F' AS KIND", operation + " AS OPERATION", "KEY_TEXT",
+                                   "LOCATION", "NULL::VARCHAR AS DETAIL", "DESTINATION")
+    return node_rows.union_all(edge_rows)
+
+
+def summarize_catalog_review(rows, expected):
+    import json
+    from collections import Counter
+
+    totals = {"D": Counter(), "F": Counter()}
+    summaries = Counter()
+    node_paths, inserted_edges = {}, []
+    for row in rows:
+        kind, op = row["KIND"], row["OPERATION"]
+        if op not in ("INSERTS", "UPDATES", "UNCHANGED"):
+            raise ValueError("A saved identity has changed. Refresh the Step 8 comparison.")
+        totals[kind][op] += 1
+        if kind == "D":
+            node_paths[row["KEY_TEXT"]] = row["LOCATION"]
+            if op == "INSERTS":
+                summaries[("inserted node", row["LOCATION"], "")] += 1
+            elif op == "UPDATES":
+                fields = json.loads(row["DETAIL"])
+                if not fields:
+                    raise ValueError("Could not identify a changed field for an updated node.")
+                summaries[("updated node", row["LOCATION"], ", ".join(fields))] += 1
+        elif op == "INSERTS":
+            inserted_edges.append((row["LOCATION"], row["DESTINATION"]))
+        elif op == "UPDATES":
+            raise ValueError("A saved relationship changed. Refresh the Step 8 comparison.")
+
+    if any(totals[k][op] != expected[k][op] for k in totals for op in ("INSERTS", "UPDATES", "UNCHANGED")):
+        raise ValueError("Current counts differ from Step 8. Rerun Step 8 before reviewing changes.")
+    for parent, child in inserted_edges:
+        summaries[("inserted edge", node_paths[parent], node_paths[child])] += 1
+    for (kind, path, detail), count in summaries.most_common():
+        print(count, kind, path, detail)
+    print("DEV change review matches the Step 8 counts.")
+
+
+def review_catalog_preview():
+    graph = globals().get("edition_target_graph")
+    report = globals().get("edition_target_preflight")
+    if (not graph or not report or OSCAL_LOAD_MODE != "PREVIEW"
+            or report.get("status") != "PREVIEW_PASSED_NO_TARGET_DML"
+            or report.get("source_records") != 1 or report.get("writes_executed") is not False):
+        raise ValueError("Run Step 8 in this PREVIEW session first.")
+    ctx = graph["context"]
+    cfg = ctx["config"]
+    original, = MAPPING_CONTEXTS
+    if (cfg["OSCAL_MODEL"] != "CATALOG" or cfg["EXECUTE_WRITES"] is not False
+            or tuple(SELECTED_ROUTES) != ((ctx["source_key"], "CATALOG"),)
+            or any(cfg[key] != original["config"][key]
+                   for key in ("TARGET_DIM", "TARGET_FACT", "DIM_PK_COLUMN", "FACT_PK_COLUMN"))
+            or any(not cfg[key].split(".")[0].endswith("_DEV") for key in ("TARGET_DIM", "TARGET_FACT"))):
+        raise ValueError("Use the same DEV Catalog route as Step 8.")
+    for field in ("approved_retirement", "identity_migration"):
+        if report[field]["nodes"] or report[field]["edges"]:
+            raise ValueError("Review the planned retirements or migrations separately.")
+    summarize_catalog_review(catalog_review_rows(graph, cfg).to_local_iterator(), report["expected_changes"])
+
+
+review_catalog_preview()
+```
+
+Start with the `updated node` line that has the largest count. The last line confirms that the current counts match the preflight. Review the reported changes before committing the edition.
 
 <details>
 <summary>Package export and validation tools for later</summary>
