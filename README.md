@@ -5,9 +5,15 @@
 1. **Snowflake Python cell.** In the mapper notebook, add `qa-receipt.json` from your previous export ZIP to **Files**. Copy the complete Python file into one new **+ Python** cell, run it, and click **Download OSCAL JSON packages**. The cell reads the configured routes and uses the previous receipt to select the same records for a fresh export. [Open the plain Python exporter](packages/build-oscal-json-packages.py)
 2. **Offline validator.** Open the HTML file on GitHub and click **Download raw file**. Extract the export ZIP, open the downloaded HTML in your browser, and click **Choose extracted folder**. Select the folder containing `qa-receipt.json`. [Open validate-oscal-export.html](packages/validate-oscal-export.html)
 
-The assembled Catalog for edition `7220050` **passed the OSCAL 1.2.3 schema check** in the Snowflake DEV preview. Its graph contained 1 source record, 5,521 nodes, and 5,520 edges. The edition timestamp matched `catalog.metadata.last-modified` in UTC.
+## Check the remaining schema failures
 
-**Ready to save after Step 9?** [Jump to Step 10 and copy the one-edition save cell](#10-save-reviewed-catalog-edition-7220050).
+Use the `qa-receipt.json` from the fresh ZIP whose Catalog passed. In the same Snowflake mapper session where the exporter ran, place that receipt in **Files**, copy the Python preview into one new cell, and run it. It groups every recorded schema finding by field and shows the document-link results separately. [Open the repair preview](packages/preview-package-repairs.py)
+
+For Component Definitions with a missing timestamp, the preview compares the saved document with the original source and tests the configured timestamp in a copy. For Assessment Plans with a task remarks type error, it checks whether the saved value is JSON null and tests omitting that optional member. A changed document checksum requires a fresh export. Preview results describe the in-memory copies.
+
+For a confirmed null task remark, the mapper correction is one CSV change. On the approved row targeting `assessment-plan.tasks[].remarks`, change `NULL_POLICY` from `preserve` to `omit`. Review the resulting plan in preview. A populated remark keeps its text.
+
+The reviewed Catalog passed OSCAL 1.2.3 validation in the fresh export and its SHA-256 matched the receipt. [Catalog save procedure](#10-save-reviewed-catalog-edition-7220050)
 
 ### 1. Copy one row into `mapping.csv`
 
